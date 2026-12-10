@@ -18,6 +18,14 @@ from deep_translator.exceptions import (
 )
 from deep_translator.validate import is_empty, is_input_valid, request_failed
 
+# other common spellings of Chinese language codes
+CHINESE_ALIASES = {
+    "zh-tw": "zh-TW",
+    "zh-hant": "zh-TW",
+    "zh-cn": "zh-CN",
+    "zh-hans": "zh-CN",
+}
+
 
 class GoogleTranslator(BaseTranslator):
     """
@@ -36,6 +44,11 @@ class GoogleTranslator(BaseTranslator):
         @param target: target language to translate to
         """
         self.proxies = proxies
+        if source:
+            source = CHINESE_ALIASES.get(source.lower(), source)
+        if target:
+            target = CHINESE_ALIASES.get(target.lower(), target)
+
         super().__init__(
             base_url=BASE_URLS.get("GOOGLE_TRANSLATE"),
             source=source,
@@ -48,60 +61,57 @@ class GoogleTranslator(BaseTranslator):
 
         self._alt_element_query = {"class": "result-container"}
 
+    def _request(self, text: str, source: str) -> str:
+        """
+        send one request to Google and read the result
+        """
+        params = dict(self._url_params)
+        params["tl"] = self._target
+        params["sl"] = source
+        params[self.payload_key] = text
+
+        response = requests.get(
+            self._base_url,
+            params=params,
+            proxies=self.proxies,
+            timeout=10,
+        )
+        if response.status_code == 429:
+            raise TooManyRequests()
+        if request_failed(status_code=response.status_code):
+            raise RequestError()
+
+        soup = BeautifulSoup(response.text, "html.parser")
+        element = soup.find(
+            self._element_tag, self._element_query
+        ) or soup.find(self._element_tag, self._alt_element_query)
+        if not element:
+            raise TranslationNotFound(text)
+
+        return element.get_text(strip=True)
+
     def translate(self, text: str, **kwargs) -> str:
         """
         function to translate a text
         @param text: desired text to translate
         @return: str: translated text
         """
-        if is_input_valid(text, max_chars=5000):
-            text = text.strip()
-            if self._same_source_target() or is_empty(text):
-                return text
-            self._url_params["tl"] = self._target
-            self._url_params["sl"] = self._source
+        is_input_valid(text, max_chars=5000)
+        text = text.strip()
+        if self._same_source_target() or is_empty(text):
+            return text
 
-            if self.payload_key:
-                self._url_params[self.payload_key] = text
+        result = self._request(text, self._source)
 
-            response = requests.get(
-                self._base_url, params=self._url_params, proxies=self.proxies
-            )
-            if response.status_code == 429:
-                raise TooManyRequests()
+        # Traditional Chinese came back unchanged: let Google detect it
+        if (
+            result == text
+            and self._source == "zh-TW"
+            and self._target != "zh-CN"
+        ):
+            result = self._request(text, "auto")
 
-            if request_failed(status_code=response.status_code):
-                raise RequestError()
-
-            soup = BeautifulSoup(response.text, "html.parser")
-
-            element = soup.find(self._element_tag, self._element_query)
-            response.close()
-
-            if not element:
-                element = soup.find(self._element_tag, self._alt_element_query)
-                if not element:
-                    raise TranslationNotFound(text)
-            if element.get_text(strip=True) == text.strip():
-                to_translate_alpha = "".join(
-                    ch for ch in text.strip() if ch.isalnum()
-                )
-                translated_alpha = "".join(
-                    ch for ch in element.get_text(strip=True) if ch.isalnum()
-                )
-                if (
-                    to_translate_alpha
-                    and translated_alpha
-                    and to_translate_alpha == translated_alpha
-                ):
-                    self._url_params["tl"] = self._target
-                    if "hl" not in self._url_params:
-                        return text.strip()
-                    del self._url_params["hl"]
-                    return self.translate(text)
-
-            else:
-                return element.get_text(strip=True)
+        return result
 
     def translate_file(self, path: str, **kwargs) -> str:
         """
