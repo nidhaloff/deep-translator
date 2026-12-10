@@ -18,8 +18,8 @@ class ChatGptTranslator(BaseTranslator):
         self,
         source: str = "auto",
         target: str = "english",
-        api_key: Optional[str] = os.getenv(OPEN_AI_ENV_VAR, None),
-        model: Optional[str] = "gpt-3.5-turbo",
+        api_key: Optional[str] = None,
+        model: Optional[str] = "gpt-6-luna",
         **kwargs,
     ):
         """
@@ -27,6 +27,7 @@ class ChatGptTranslator(BaseTranslator):
         @param source: source language
         @param target: target language
         """
+        api_key = api_key or os.getenv(OPEN_AI_ENV_VAR)
         if not api_key:
             raise ApiKeyException(env_var=OPEN_AI_ENV_VAR)
 
@@ -40,24 +41,28 @@ class ChatGptTranslator(BaseTranslator):
         @param text: text to translate
         @return: translated text
         """
-        import openai
+        try:
+            from openai import OpenAI
+        except ImportError as error:
+            raise ImportError(
+                "ChatGptTranslator needs openai 1.0 or newer. "
+                'Run: pip install -U "openai>=1.0"'
+            ) from error
 
-        openai.api_key = self.api_key
+        client = OpenAI(api_key=self.api_key)
 
-        prompt = f"Translate the text below into {self.target}.\n"
-        prompt += f'Text: "{text}"'
-
-        response = openai.ChatCompletion.create(
-            model=self.model,
-            messages=[
-                {
-                    "role": "user",
-                    "content": prompt,
-                }
-            ],
+        prompt = (
+            f"Translate the text below into {self.target}. "
+            "Reply with the translation only.\n\n"
+            f"{text}"
         )
 
-        return response.choices[0].message.content
+        response = client.chat.completions.create(
+            model=self.model,
+            messages=[{"role": "user", "content": prompt}],
+        )
+
+        return response.choices[0].message.content.strip()
 
     def translate_file(self, path: str, **kwargs) -> str:
         return self._translate_file(path, **kwargs)
